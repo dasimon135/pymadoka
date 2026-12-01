@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- **Display brightness and contrast, and the eye is the status ring.** A new
+  `Display` feature (function 0x0302, write 0x4302) reads and writes the levels
+  of the on-board display, each one byte on a 0-19 scale, as recovered from a
+  Bluetooth HCI capture of the official app:
+  - 0x32 `brightness`: the display
+  - 0x31 `contrast`: the display
+  - 0x33 `ring_brightness`: the status ring around the display
+
+  0x33 is the parameter `EyeBrightness` wrote. It dims the ring, not the
+  screen, so it now lives on `Display` under that name.
+
+  A query carries no argument and the device answers the whole block; the
+  arguments not modelled are kept in `DisplayStatus.other`. A write carries
+  only the levels that are set, one at a time as the app does, and `update()`
+  merges it into the cached status so the other two levels do not flap to
+  unknown until the next poll.
+
+  The controller polls `Display` instead of `EyeBrightness`, so the function
+  is read once per poll. `Controller.eye_brightness` stays for one release as
+  a deprecated alias of `display.status.ring_brightness`: its `status`,
+  `query()` and `update(EyeBrightnessStatus(n))` work as before, but it is not
+  polled on its own, and `refresh_status()` reports the levels under
+  `display` instead of `eye_brightness`. `EyeBrightness` and
+  `EyeBrightnessStatus` are still importable, deprecated.
+
 ## v0.6.1
 
 - **A thermistor no longer reads 16384 degrees or more.** Bit 14 of a reading
