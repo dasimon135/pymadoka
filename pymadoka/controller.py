@@ -17,7 +17,9 @@ from pymadoka.features.power import PowerState
 from pymadoka.features.setpoint import SetPoint
 from pymadoka.features.temperatures import Temperatures
 from pymadoka.features.clean_filter import CleanFilterIndicator,ResetCleanFilterTimer
-from pymadoka.features.eye_brightness import EyeBrightness
+from pymadoka.features.display import Display
+from pymadoka.features.eye_brightness import EyeBrightnessAlias
+from pymadoka.features.ringmode import RingMode
 from pymadoka.features.ventilation import Ventilation
 from pymadoka.features.unit_status import UnitStatus
 
@@ -114,7 +116,11 @@ class Controller:
         self.temperatures = Temperatures(self.connection)
         self.clean_filter_indicator = CleanFilterIndicator(self.connection)
         self.reset_clean_filter_timer = ResetCleanFilterTimer(self.connection)
-        self.eye_brightness = EyeBrightness(self.connection)
+        self.display = Display(self.connection)
+        # Deprecated, kept for one release: the ring level of `display`, under
+        # the name it had before. Not a Feature, so it is not polled twice.
+        self.eye_brightness = EyeBrightnessAlias(self.display)
+        self.ring_mode = RingMode(self.connection)
 
 
     async def start(self):
@@ -155,6 +161,9 @@ class Controller:
         answered = 0
         for var in vars(self).values():
             if not isinstance(var, Feature):
+                continue
+            # Too costly to read every cycle: the caller queries it explicitly.
+            if not var.polled:
                 continue
 
             for attempt in range(query_retries + 1):

@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+- **Display brightness and contrast, and the eye is the status ring.** A new
+  `Display` feature (function 0x0302, write 0x4302) reads and writes the levels
+  of the on-board display, each one byte on a 0-19 scale, as recovered from a
+  Bluetooth HCI capture of the official app:
+  - 0x32 `brightness`: the display
+  - 0x31 `contrast`: the display
+  - 0x33 `ring_brightness`: the status ring around the display
+
+  0x33 is the parameter `EyeBrightness` wrote. It dims the ring, not the
+  screen, so it now lives on `Display` under that name.
+
+  A query carries no argument and the device answers the whole block; the
+  arguments not modelled are kept in `DisplayStatus.other`. A write carries
+  only the levels that are set, one at a time as the app does, and `update()`
+  merges it into the cached status so the other two levels do not flap to
+  unknown until the next poll.
+
+  The controller polls `Display` instead of `EyeBrightness`, so the function
+  is read once per poll. `Controller.eye_brightness` stays for one release as
+  a deprecated alias of `display.status.ring_brightness`: its `status`,
+  `query()` and `update(EyeBrightnessStatus(n))` work as before, but it is not
+  polled on its own, and `refresh_status()` reports the levels under
+  `display` instead of `eye_brightness`. `EyeBrightness` and
+  `EyeBrightnessStatus` are still importable, deprecated.
+
+- **The behaviour of the status ring can be read and written.** A new
+  `RingMode` feature (function 0x0310, write 0x4310) carries Normal, Hotel 1
+  and Hotel 2, as the official app lists them. The setting is entry 11 of a
+  16-byte array, recovered from a Bluetooth HCI capture of the app. A write
+  sends 0xff on every other entry so the settings whose meaning is unknown are
+  left untouched; a read right after the captured write showed only entry 11
+  changed.
+
+  - `NORMAL` (0): the ring blinks on an error and keeps showing the status
+    while the screen is dimmed.
+  - `HOTEL_1` (1): no blinking on an error; the status still shows while the
+    screen is dimmed.
+  - `HOTEL_2` (2): no blinking on an error, and the ring goes dark once the
+    screen dims.
+
+  On a BRC1H, `HOTEL_2` was seen to dim and turn off the ring together with
+  the screen. The error behaviour of the hotel modes is as the app describes
+  it; it has not been observed.
+
+  The device answers a read only inside an edit session (parameter 0xfe set to
+  1, then back to 0), as the app does, so a read costs three round trips. A
+  write follows the app's sequence in one session: open, read, write, read
+  back, close, five round trips. Written without the read first, a BRC1H
+  answered with a one-byte 0x30 and kept the old mode. The answer to the write
+  is logged at debug level. The session is closed even when a step fails.
+  `Feature.polled` (default true) lets `Controller.update()` skip a feature:
+  `RingMode` sets it false, so it is not read on every poll and the caller
+  queries it explicitly.
+
 ## v0.6.1
 
 - **A thermistor no longer reads 16384 degrees or more.** Bit 14 of a reading
