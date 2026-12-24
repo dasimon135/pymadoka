@@ -1,19 +1,197 @@
 # Changelog
 
-## v0.4.3
+## Unreleased
 
-- **A link that drops during pairing is no longer reported as a refused
-  bond.** An ESPHome proxy reports a failed pairing as `Pairing failed due to
-  error: N`, where N is the ESP-IDF reason code, and `is_pairing_error` took
-  every such message for a refusal. Code 102 (`ESP_AUTH_SMP_CONN_TOUT`) means
-  the connection timed out while pairing, which says nothing about the bond.
-  That path now gets the `transient` verdict: it does not count towards a
-  refusal and is not retained as proof against the proxy.
+- **A link that drops during pairing no longer convicts the bond on its own.**
+  An ESPHome proxy reports a failed pairing as `Pairing failed due to error:
+  N`, where N is the ESP-IDF reason code, and every such message was taken for
+  an explicit refusal. Code 102 (`ESP_AUTH_SMP_CONN_TOUT`) means the link went
+  away before pairing finished, so that path now gets the `timeout` verdict: it
+  is not retained as proof against the proxy, and it takes
+  `PAIRING_TIMEOUT_ROUNDS` rounds in a row to report a pairing problem.
 
   Seen on a Home Assistant installation on 2026-09-28: 2.6 minutes after a
-  restart, while every proxy was busy reconnecting, a bonded proxy was recorded
-  as having refused the bond. Every other code is still a refusal, including 97
-  (encryption failed to start), which is also what a lost key produces.
+  restart, while every proxy was busy reconnecting, a single 102 recorded a
+  bonded proxy as having refused the bond. It is not ignored either, because a
+  proxy that lost its key fails with the same code. Every other code is still a
+  refusal, including 97 (encryption failed to start).
+
+- **Multi-chunk answers of some lengths are no longer cut short.** The
+  transport counted the chunks of an incoming message with the 20-byte chunk
+  size, while each chunk carries 19 bytes of message after its sequence id. A
+  message of 20, 39-40, 58-60, 77-80 or 96-100 bytes (and so on) was declared
+  complete one chunk early, handed over truncated, and its last chunk was left
+  in the buffer, where it was discarded at the start of the next message. The
+  count now uses 19. Which lengths real answers take depends on the unit; the
+  usual setpoint answer (61 bytes) was never affected.
+
+## v0.7.0
+
+Both changes are by [@andreaippo](https://github.com/andreaippo)
+([#27](https://github.com/dasimon135/pymadoka/pull/27),
+[#28](https://github.com/dasimon135/pymadoka/pull/28)), from
+[#17](https://github.com/dasimon135/pymadoka/issues/17). Before this release
+they ran on four more BRC1H thermostats, through the Home Assistant
+integration: all four answered both whole-block queries, and the existing
+integration kept working unchanged on top of the alias below.
+
+- **The fan speeds a unit accepts are read from the device.** `FanSpeed` now
+  queries function 0x0050 with no argument, the way the official app does, so
+  the device answers the whole block instead of the two speeds the query used
+  to carry. Arguments 0x12 (cooling) and 0x13 (heating) are a mask of the
+  accepted speeds, exposed as `FanSpeedStatus.cooling_speeds` and
+  `heating_speeds`; arguments not modelled are kept in `other`.
+
+  Only bit 0 is mapped, and it means the automatic speed:
+  `FanSpeedStatus.supports_auto` is false when either mask lacks it. Read off
+  four indoor units: the three that take the automatic speed report 0x0d for
+  heating, the one that refuses it (from the official app too) reports 0x0c.
+  The cooling mask is 0x1d on all four. The other bits do not line up with
+  low/mid/high in any obvious way, so nothing is claimed about them.
+
+  Four more units confirm the rule: the two that refuse the automatic speed
+  report 0x0c for heating, the two that accept it report 0x0d, and cooling is
+  0x1d on all four.
+
+  `supports_auto` stays true until the masks have been read, and `update()`
+  carries the masks (and a speed it did not write) over from the last read,
+  so a write does not bring the automatic speed back until the next poll.
+  `FanSpeedStatus()` now takes both speeds as optional; positional calls are
+  unchanged.
+
+- **Display brightness and contrast, and the eye is the status ring.** A new
+  `Display` feature (function 0x0302, write 0x4302) reads and writes the levels
+  of the on-board display, each one byte on a 0-19 scale, as recovered from a
+  Bluetooth HCI capture of the official app:
+  - 0x32 `brightness`: the display
+  - 0x31 `contrast`: the display
+  - 0x33 `ring_brightness`: the status ring around the display
+
+  0x33 is the parameter `EyeBrightness` wrote. It dims the ring, not the
+  screen, so it now lives on `Display` under that name.
+
+  A query carries no argument and the device answers the whole block; the
+  arguments not modelled are kept in `DisplayStatus.other`. A write carries
+  only the levels that are set, one at a time as the app does, and `update()`
+  merges it into the cached status so the other two levels do not flap to
+  unknown until the next poll.
+
+  The controller polls `Display` instead of `EyeBrightness`, so the function
+  is read once per poll. `Controller.eye_brightness` stays for one release as
+  a deprecated alias of `display.status.ring_brightness`: its `status`,
+  `query()` and `update(EyeBrightnessStatus(n))` work as before, but it is not
+  polled on its own, and `refresh_status()` reports the levels under
+  `display` instead of `eye_brightness`. `EyeBrightness` and
+  `EyeBrightnessStatus` are still importable, deprecated.
+
+## v0.6.1
+
+- **A thermistor no longer reads 16384 degrees or more.** Bit 14 of a reading
+  is a flag, not part of the temperature: over three days, the reporter of
+  [daikin_madoka#162](https://github.com/dasimon135/daikin_madoka/issues/162)
+  got `0x4006`, `0x4002`, `0x4000` and `0x400C` on the liquid pipe and the
+  outdoor heat exchanger, none during a defrost, and each matched the reads
+  around it once the bit was cleared. `UnitThermistorsStatus` now clears it.
+  Its meaning is unknown, and it is only cleared on readings above zero:
+  below zero the encoding is still assumed to be two's complement, which has
+  bit 14 set too, until a real negative reading confirms it.
+
+## v0.6.0
+
+- **The thermistor temperatures of the Unit status screen can be read.** A
+  new `UnitThermistors` feature plays the sequence of the Madoka Assistant
+  app: function `0x4111` starts thermistor monitoring, function `0x0111`
+  returns the indoor page then the outdoor page, and `0x4111` stops it. Each
+  page is asked again every 0.6 s while it still answers "acquiring" (length
+  `0xFF`), at most six times. `UnitThermistorsStatus` carries indoor suction
+  air, liquid pipe and gas pipe, and outdoor air, outdoor heat exchanger and
+  compressor discharge, in whole degrees Celsius, `None` when the sensor is
+  not fitted.
+- `Controller` does not hold this feature: one read is about ten round trips,
+  too many for every poll. The caller creates it and decides how often to run
+  it.
+- The sequence and its decoding come from an HCI capture of the app by the
+  reporter of
+  [daikin_madoka#162](https://github.com/dasimon135/daikin_madoka/issues/162),
+  on a BRC1H with a ducted FBA100A, replayed from an ESP32. Not yet checked on
+  other indoor units.
+
+## v0.5.1
+
+- **The error code no longer reports a fault that is long gone.** Argument
+  `0x90` holds the last code the system recorded, not a fault in progress:
+  four healthy BRC1H, with the error, warning and alarm flags of `0x50` all
+  clear, answered `U0-00` and `A5-00`. `UnitStatusStatus.error_code` now
+  carries the code only while one of those flags is set, and is `None`
+  otherwise. The recorded code stays available as the new `last_error_code`.
+
+## v0.5.0
+
+- **The indoor unit status can be read: defrost / hot start, error, warning,
+  alarm and the current error code.** A new `UnitStatus` feature, owned by the
+  controller for thermostats only, asks function `0x0100` for arguments `0x41`
+  (bit 2: defrost or hot start), `0x50` (bits 0, 1, 2: error, warning, alarm)
+  and `0x90` (the code the thermostat shows, such as `U4-01`). Requested in
+  [daikin_madoka#159](https://github.com/dasimon135/daikin_madoka/issues/159)
+  to start underfloor heating while a ducted unit defrosts. The bit layout
+  comes from the MIT-licensed
+  [isakLevinson/madoka](https://github.com/isakLevinson/madoka) integration,
+  whose defrost flag the reporter has used on a BRC1H with an FBA100A.
+
+  It is a separate query from `CleanFilterIndicator`, which keeps the exact
+  frame it has always sent for argument `0x62`. An argument the thermostat
+  leaves out of its answer reads as `None`, never as "all clear". A VAM is not
+  asked: nobody has seen one answer it, and an unanswered query would cost two
+  10 s timeouts on every poll.
+
+## v0.4.6
+
+- **Notifications are no longer doubled by BlueZ after a reconnect.** v0.4.5
+  did not fix [daikin_madoka#149](https://github.com/dasimon135/daikin_madoka/issues/149):
+  the duplicates did not come from a replaced client's callback but from
+  BlueZ itself. With bleak's default `StartNotify`, every notify session on
+  the characteristic makes BlueZ emit its own `PropertiesChanged` signal, and
+  bleak delivers each of them to the current client, so the per-client filter
+  of v0.4.5 never saw them. @ismaelibanez480 measured it on a local adapter:
+  14 notifications on the radio, 28 signals on D-Bus. The library now
+  subscribes with `AcquireNotify` (`bluez={"use_start_notify": False}`), which
+  gives each client its own file descriptor; on that setup two forced
+  reconnects in a row gave 14 answers for 14 notifications and the setpoint
+  was read on every poll. The option is BlueZ-only: through an ESPHome proxy
+  nothing changes. Requires bleak 2.1 or later, where that option exists.
+
+## v0.4.5
+
+- **A replaced connection can no longer corrupt the answers of the current
+  one.** Every client a `Connection` opened was subscribed with the same
+  callback, so a client that had been replaced but was still subscribed kept
+  feeding the transport. On a local BlueZ adapter one thermostat delivered
+  every notification five times
+  ([daikin_madoka#149](https://github.com/dasimon135/daikin_madoka/issues/149)).
+  A repeated chunk reads as the start of a new message, so every multi-chunk
+  answer was discarded and its query cancelled as "connection lost": the
+  setpoint stayed unread, and Home Assistant refused to write one. Each
+  subscription is now bound to its own client, and only the current client
+  reaches the transport. A warning is logged once per connection when a
+  replaced client is heard.
+- **A client that is still connected is closed before another one is opened.**
+  Reconnecting while the previous client still held the link left two
+  subscriptions on the same thermostat. Why that client was still up on the
+  reporter's installation is not established; the log line added here
+  ("the previous connection is still connected") will say whether this is the
+  path that produced the duplicates.
+
+## v0.4.4
+
+- **The filter reset now clears the filter sign.** `ResetCleanFilterTimer`
+  sent argument 0xFE alone with command 0x4220. The BRC1H acknowledges that
+  frame and keeps the sign on its screen
+  ([daikin_madoka#74](https://github.com/dasimon135/daikin_madoka/issues/74),
+  [#148](https://github.com/dasimon135/daikin_madoka/issues/148)). The frame
+  now carries 0x51 = 1 before 0xFE = 1, byte for byte what the ESPHome
+  component of daikin_madoka sends, which clears the sign on the same
+  thermostats. Not yet confirmed from this library on a thermostat showing the
+  sign. Version 0.4.3 is reserved for the pending pairing change (#16).
 
 ## v0.4.2
 
