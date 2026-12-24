@@ -12,6 +12,7 @@ from pymadoka.errors import (
     MadokaError,
     PairingRequiredError,
     is_pairing_error,
+    is_pairing_link_timeout,
 )
 from pymadoka.transport import Transport, TransportDelegate
 from pymadoka.consts import NOTIFY_CHAR_UUID, WRITE_CHAR_UUID, SEND_MAX_TRIES
@@ -687,7 +688,7 @@ class Connection(TransportDelegate):
                         f"{self.address}: path via {actual or 'local adapter'} "
                         f"failed ({e}) and already refused the bond earlier; "
                         "keeping that verdict")
-                elif pair_timed_out:
+                elif pair_timed_out or is_pairing_link_timeout(e):
                     verdicts.append("timeout")
                     logger.info(
                         f"{self.address}: pairing via "

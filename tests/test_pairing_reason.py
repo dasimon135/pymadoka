@@ -152,6 +152,45 @@ async def test_rejection_raise_reports_reason_rejected():
     assert err.evidence == {"PROXY_A": "rejected", "PROXY_B": "timeout"}
 
 
+LINK_LOST = "Pairing failed due to error: 102"
+
+
+@pytest.mark.asyncio
+async def test_a_link_lost_while_pairing_does_not_convict():
+    """One ESP_AUTH_SMP_CONN_TOUT (102): no verdict, nothing retained.
+
+    The 2026-09-28 round after an HA restart: one bonded proxy, the link drops
+    during pair(). Counted as a refusal, it convicted a healthy thermostat.
+    """
+    clients = [make_client(pair_exc=BleakError(LINK_LOST))]
+    with patch_connect(clients), patch_settle_sleep():
+        conn = make_connection([make_device("PROXY_A")])
+        await conn._connect_via_ha()
+
+    assert conn.last_error is None
+    assert conn.last_round_evidence == {"PROXY_A": "timeout"}
+    assert conn.pairing_timeout_rounds == 1
+    assert conn._rejected_sources == set()
+
+
+@pytest.mark.asyncio
+async def test_repeated_link_losses_while_pairing_are_reported():
+    """A proxy that lost its key fails with 102 every time, so a streak of
+    them must surface as a pairing problem instead of retrying in silence."""
+    clients = [make_client(pair_exc=BleakError(LINK_LOST))
+               for _ in range(PAIRING_TIMEOUT_ROUNDS)]
+    with patch_connect(clients), patch_settle_sleep():
+        conn = make_connection([make_device("PROXY_A")])
+        for _ in range(PAIRING_TIMEOUT_ROUNDS - 1):
+            await conn._connect_via_ha()
+        with pytest.raises(PairingRequiredError) as exc_info:
+            await conn._connect_via_ha()
+
+    assert exc_info.value.reason == "timeout_streak"
+    assert exc_info.value.evidence == {"PROXY_A": "timeout"}
+    assert conn._rejected_sources == set()
+
+
 @pytest.mark.asyncio
 async def test_timeout_streak_raise_reports_reason_timeout_streak():
     clients = [make_client(pair_exc=TimeoutError()) for _ in range(PAIRING_TIMEOUT_ROUNDS)]

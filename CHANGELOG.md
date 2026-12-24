@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A link that drops during pairing no longer convicts the bond on its own.**
+  An ESPHome proxy reports a failed pairing as `Pairing failed due to error:
+  N`, where N is the ESP-IDF reason code, and every such message was taken for
+  an explicit refusal. Code 102 (`ESP_AUTH_SMP_CONN_TOUT`) means the link went
+  away before pairing finished, so that path now gets the `timeout` verdict: it
+  is not retained as proof against the proxy, and it takes
+  `PAIRING_TIMEOUT_ROUNDS` rounds in a row to report a pairing problem.
+
+  Seen on a Home Assistant installation on 2026-09-28: 2.6 minutes after a
+  restart, while every proxy was busy reconnecting, a single 102 recorded a
+  bonded proxy as having refused the bond. It is not ignored either, because a
+  proxy that lost its key fails with the same code. Every other code is still a
+  refusal, including 97 (encryption failed to start).
+
 - **Multi-chunk answers of some lengths are no longer cut short.** The
   transport counted the chunks of an incoming message with the 20-byte chunk
   size, while each chunk carries 19 bytes of message after its sequence id. A
