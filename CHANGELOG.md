@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.7.1
+
+Two fixes, no API change. Before this release they ran on the maintainer's
+Home Assistant (four BRC1H thermostats behind ESPHome proxies): all four came
+back after a restart and read normally. No code 102 occurred during that run,
+so the first fix is covered by the unit tests only.
 
 - **A link that drops during pairing no longer convicts the bond on its own.**
   An ESPHome proxy reports a failed pairing as `Pairing failed due to error:
