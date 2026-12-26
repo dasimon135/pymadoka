@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 # Delay after pairing + notification subscription before declaring the
 # connection usable (lets the fresh bond and subscription settle).
 SETTLE_DELAY = 1.5
+# How long cleanup() waits for a link orphaned by a cancelled connect to close.
+ORPHAN_CLOSE_TIMEOUT = 10.0
 
 # BlueZ-only notification mode, ignored by every other backend (the ESPHome
 # proxy client takes **kwargs and never reads it). bleak defaults to
@@ -238,6 +240,9 @@ class Connection(TransportDelegate):
         # Fire-and-forget cleanup tasks: keep a reference so they cannot be
         # garbage-collected mid-flight.
         self._bg_tasks: set = set()
+        # Disconnects of links orphaned by a cancelled connect. Kept apart from
+        # _bg_tasks: cleanup() cancels those, and must let these finish.
+        self._orphan_closers: set = set()
         # Whether the current connection already said that a replaced client
         # is still relaying notifications; see _notification_handler_for.
         self._stale_client_reported = False
@@ -361,6 +366,14 @@ class Connection(TransportDelegate):
         self.connected_source = None
         # Nor will the rest of an answer cut short by the drop ever arrive.
         self.transport.clear()
+        # Nor any answer at all: release the queries waiting for one now, not
+        # at the end of their own timeout. A cancelled request future on a
+        # live task is how a query learns the link dropped (_send_command).
+        for queue in self.requests.values():
+            for request in queue:
+                if not request.done():
+                    request.cancel()
+            queue.clear()
         # Re-pair on the next connect: the bond is stored per BLE adapter/proxy,
         # so a reconnect may land on a peer that still needs to authenticate.
         # Skipping pair() there fails every GATT op with "Insufficient
@@ -388,6 +401,12 @@ class Connection(TransportDelegate):
             t.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        # A connect cancelled mid-flight, just now or earlier, leaves its link
+        # to be closed in the background. Cancelling that would keep the
+        # BRC1H's single central slot occupied by a link nobody owns.
+        closers = [t for t in self._orphan_closers if not t.done()]
+        if closers:
+            await asyncio.wait(closers, timeout=ORPHAN_CLOSE_TIMEOUT)
         if self.client:
             try:
                 await self.client.stop_notify(NOTIFY_CHAR_UUID)
@@ -632,9 +651,7 @@ class Connection(TransportDelegate):
                 # Fire-and-forget (we must re-raise promptly), but keep a
                 # reference so the task cannot be GC'd mid-flight.
                 if client is not None:
-                    t = asyncio.create_task(self._disconnect_client(client))
-                    self._bg_tasks.add(t)
-                    t.add_done_callback(self._bg_tasks.discard)
+                    self._close_orphan(client)
                 raise
             except Exception as e:  # noqa: BLE001
                 # Read the real path BEFORE tearing the link down: a bond
@@ -868,17 +885,24 @@ class Connection(TransportDelegate):
             # (the BRC1H accepts a single central) — detach and disconnect it.
             client, self.client = self.client, None
             if client is not None:
-                # Same _bg_tasks anchoring as the candidate loop: keep a
-                # reference so the disconnect task cannot be GC'd mid-flight.
-                t = asyncio.create_task(self._disconnect_client(client))
-                self._bg_tasks.add(t)
-                t.add_done_callback(self._bg_tasks.discard)
+                self._close_orphan(client)
             raise
         except Exception as e:
             logger.error(f"Failed to connect to {self.address}: {e}")
             logger.info(f"Retrying {self.address} in {self._retry_delay:.0f}s")
             await asyncio.sleep(self._retry_delay)
             self._retry_delay = min(self._retry_delay * 2, 60.0)
+
+    def _close_orphan(self, client: BleakClient) -> None:
+        """Disconnect, in the background, a link no one owns any more.
+
+        Fire-and-forget because the caller is being cancelled and must
+        re-raise promptly; the reference keeps the task from being collected
+        mid-flight, and lets cleanup() wait for it.
+        """
+        t = asyncio.create_task(self._disconnect_client(client))
+        self._orphan_closers.add(t)
+        t.add_done_callback(self._orphan_closers.discard)
 
     @staticmethod
     async def _disconnect_client(client: BleakClient) -> None:
@@ -896,12 +920,14 @@ class Connection(TransportDelegate):
                 connected = self.client.is_connected
 
             if connected:
-                logger.info(f"Connected to {self.address}")
-                self.connection_status = ConnectionStatus.CONNECTED
                 await self.client.start_notify(
                     NOTIFY_CHAR_UUID, self._notification_handler_for(self.client),
                     **NOTIFY_ARGS,
                 )
+                # Only now: without the subscription no answer can arrive, and
+                # a link stamped CONNECTED before it stayed so when it failed.
+                logger.info(f"Connected to {self.address}")
+                self.connection_status = ConnectionStatus.CONNECTED
             else:
                 logger.warning(f"Failed to connect to {self.address}")
 
