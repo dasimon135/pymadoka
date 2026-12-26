@@ -37,6 +37,19 @@ Covered by unit tests only so far: not yet run against a thermostat.
   the subscription failed, so every query timed out on a link that looked
   healthy. The Home Assistant paths already subscribed first.
 
+- **The command-line tool starts again on Python 3.14.** It asked for the
+  current event loop before starting one, which Python 3.14 refuses: every
+  command, and `python -m pymadoka.cli`, ended in a `RuntimeError`. `--verbose`
+  also stopped every command before it ran, on any Python. Tested with the
+  Bluetooth layer mocked, not against a thermostat.
+
+- **Install hints name the right package.** The README and the messages asking
+  for the `[cli]` / `[mqtt]` extras said `pip install pymadoka`, which installs
+  the original project. This fork is `pymadoka-ng` on PyPI.
+
+- CI: the workflow now asks for a read-only token, and installs the `[cli]`
+  extra so the command-line tests run.
+
 ## v0.7.1
 
 Two fixes, no API change. Before this release they ran on the maintainer's
