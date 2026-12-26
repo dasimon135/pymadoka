@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Covered by unit tests only so far: not yet run against a thermostat.
+
+- **An answer cut short no longer cancels the next query.** The transport kept
+  the chunks of an unfinished message for as long as the connection object
+  lived. When the link dropped in the middle of a multi-chunk answer, or the
+  query waiting for it timed out, the leftover stayed. The first chunk of the
+  next answer then read as a message interrupting another, and the request
+  cancelled for it was the oldest one pending for that command: the retry,
+  whose own answer was arriving intact. The leftover is now dropped when the
+  link is lost, when a connection is replaced, and when the query it answered
+  gives up. A chunk other than the first, arriving with nothing being rebuilt,
+  is ignored.
+
+- **A request that was never sent is no longer left in the queue.** `send()`
+  queued the response future before checking the link, and kept it queued when
+  the write failed or was cancelled. A later answer for the same command could
+  be matched to it instead of to the query actually waiting.
+
 ## v0.7.1
 
 Two fixes, no API change. Before this release they ran on the maintainer's

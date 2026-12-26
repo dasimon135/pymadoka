@@ -61,9 +61,21 @@ class Transport:
 
     def clear(self):
         """
-        Clear the list of chunks
+        Forget the message being rebuilt, and where its sequence stood.
+
+        The link dropped, or the request waiting for this answer gave up: what
+        is left of it will never be completed, and must not be taken for a
+        message the next answer interrupts.
         """
         self.chunks.clear()
+        self.last_id = None
+
+    def partial(self) -> bytearray:
+        """The message being rebuilt, as far as it got. Empty when there is none."""
+        out = bytearray()
+        for c in self.chunks:
+            out.extend(c[1:])
+        return out
 
 
     def is_message_complete(self) -> bool:
@@ -106,6 +118,13 @@ class Transport:
             out = self.chunks_data()
             self.delegate.response_failed(out)
 
+
+        if not self.chunks and chunk_id != 0:
+            # Only chunk 0 opens a message, and it carries the length. Anything
+            # else with nothing being rebuilt is the end of an abandoned answer.
+            logger.debug(F"Chunk #{chunk_id} received with no message being rebuilt. Discarding it...")
+            self.last_id = None
+            return
 
         self.last_id = chunk[0]
         
