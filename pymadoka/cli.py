@@ -7,7 +7,7 @@ try:
     import click
 except ImportError as import_error:  # optional [cli] extra not installed
     raise SystemExit(
-        "The pymadoka CLI needs the [cli] extra: pip install 'pymadoka[cli]'"
+        "The pymadoka CLI needs the [cli] extra: pip install 'pymadoka-ng[cli]'"
     ) from import_error
 import time
 import json
@@ -82,7 +82,7 @@ def coro(f):
             logger.info("User stopped program.")
         except Exception as e:
             logger.error(str(e))
-            if "loading" in args[0]:
+            if args[0].get("loading") is not None:
                 args[0]["loading"].join()
         finally:
             logger.info("Disconnecting...")
@@ -107,18 +107,17 @@ def cli(ctx,verbose,clean,adapter,log_output,debug,address,force_disconnect, dev
     
     ctx.obj = {}
     ctx.obj["madoka"] = madoka
-    ctx.obj["loop"] = asyncio.get_event_loop()   
     ctx.obj["format"] = format
     ctx.obj["timeout"] = device_discovery_timeout
     ctx.obj["adapter"] = adapter
     ctx.obj["force_disconnect"] = force_disconnect
  
-    loading = LoadingThread(clean)
     logging_level = None
+    # No progress dots among the log lines of verbose mode. The key is always
+    # set: every command reads it.
+    ctx.obj["loading"] = None if verbose else LoadingThread(clean)
     if verbose:
         logging_level = logging.DEBUG if debug else logging.INFO
-    else:
-        ctx.obj["loading"] = loading
         
     logging_filename = log_output
     logging.basicConfig(level=logging_level,
@@ -238,5 +237,6 @@ async def get_info(obj):
     
 
 if __name__ == "__main__":  
-    asyncio.get_event_loop().run_until_complete(cli())
+    # Each command starts its own event loop (see coro).
+    cli()
    

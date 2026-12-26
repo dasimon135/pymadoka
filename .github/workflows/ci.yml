@@ -7,6 +7,11 @@ on:
       - main
       - master
 
+# The job only reads the repository: never the write token a repository's
+# default setting may hand out.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,7 +33,8 @@ jobs:
           # itself now lives in pyproject; pinning the binary keeps a later
           # release from changing the gate again without a commit saying so.
           pip install ruff==0.16.0
-          pip install .[test]
+          # [cli] so the command-line tests run instead of being skipped.
+          pip install .[test,cli]
 
       - name: Lint
         run: ruff check pymadoka tests

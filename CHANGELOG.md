@@ -20,6 +20,36 @@ Covered by unit tests only so far: not yet run against a thermostat.
   the write failed or was cancelled. A later answer for the same command could
   be matched to it instead of to the query actually waiting.
 
+- **A query in flight fails as soon as the link is lost.** A disconnect was
+  reported at once, but a query already sent kept waiting for its answer until
+  its own ten-second timeout, holding the lock every other query waits on. The
+  pending requests are now released with the link, and the query raises
+  `ConnectionException` straight away.
+
+- **`cleanup()` lets an orphaned link be closed.** A connect cancelled
+  mid-flight hands its link to a background disconnect. `cleanup()` cancelled
+  that task along with the others, which could leave the thermostat's single
+  connection slot held by a link nobody owned. It now waits for it, up to ten
+  seconds.
+
+- **Standalone path: a link without notifications is no longer "connected".**
+  The status was set before the notification subscription and stayed set when
+  the subscription failed, so every query timed out on a link that looked
+  healthy. The Home Assistant paths already subscribed first.
+
+- **The command-line tool starts again on Python 3.14.** It asked for the
+  current event loop before starting one, which Python 3.14 refuses: every
+  command, and `python -m pymadoka.cli`, ended in a `RuntimeError`. `--verbose`
+  also stopped every command before it ran, on any Python. Tested with the
+  Bluetooth layer mocked, not against a thermostat.
+
+- **Install hints name the right package.** The README and the messages asking
+  for the `[cli]` / `[mqtt]` extras said `pip install pymadoka`, which installs
+  the original project. This fork is `pymadoka-ng` on PyPI.
+
+- CI: the workflow now asks for a read-only token, and installs the `[cli]`
+  extra so the command-line tests run.
+
 ## v0.7.1
 
 Two fixes, no API change. Before this release they ran on the maintainer's
