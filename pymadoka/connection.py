@@ -335,14 +335,21 @@ class Connection(TransportDelegate):
 
         Called on timeout/cancellation so a late response cannot resolve an
         abandoned future and desync the FIFO for this cmd_id.
+
+        What the transport already holds of the answer goes with it. Left
+        there, the first chunk of the next answer would read as a message
+        interrupting another, and `response_failed` would cancel the oldest
+        pending request for that cmd_id: by then, the retry.
         """
         queue = self.requests.get(cmd_id)
-        if not queue:
-            return
-        try:
-            queue.remove(cmd_response)
-        except ValueError:
-            pass
+        if queue:
+            try:
+                queue.remove(cmd_response)
+            except ValueError:
+                pass
+        partial = self.transport.partial()
+        if len(partial) >= 4 and self.bytes_to_cmd_id(partial) == cmd_id:
+            self.transport.clear()
 
     def on_disconnect(self, client: BleakClient):
         # A failed candidate's client is never assigned to self.client; its
@@ -352,6 +359,8 @@ class Connection(TransportDelegate):
         self.connection_status = ConnectionStatus.DISCONNECTED
         # The path that served us is gone; never let callers read a stale one.
         self.connected_source = None
+        # Nor will the rest of an answer cut short by the drop ever arrive.
+        self.transport.clear()
         # Re-pair on the next connect: the bond is stored per BLE adapter/proxy,
         # so a reconnect may land on a peer that still needs to authenticate.
         # Skipping pair() there fails every GATT op with "Insufficient
@@ -954,6 +963,9 @@ class Connection(TransportDelegate):
             f"{self.address}: the previous connection is still connected; "
             "closing it before reconnecting")
         self.client = None
+        # Its disconnect callback no longer counts, so on_disconnect will not
+        # drop what the transport holds of an answer this link was carrying.
+        self.transport.clear()
         await self._disconnect_client(previous)
 
     def cmd_id_to_bytes(self, cmd_id: int):
@@ -964,14 +976,16 @@ class Connection(TransportDelegate):
 
     async def send(self, cmd_id: int, data: bytearray):
         cmd_response = asyncio.get_event_loop().create_future()
+
+        if self.connection_status is not ConnectionStatus.CONNECTED:
+            # Never queued: nothing was sent, so no answer will come for it.
+            cmd_response.cancel()
+            return cmd_response
+
         if cmd_id not in self.requests:
             self.requests[cmd_id] = []
 
         self.requests[cmd_id].append(cmd_response)
-
-        if self.connection_status is not ConnectionStatus.CONNECTED:
-            cmd_response.cancel()
-            return cmd_response
 
         payload = bytearray([0x00]) + self.cmd_id_to_bytes(cmd_id) + data
         payload[0] = len(payload)
@@ -986,6 +1000,7 @@ class Connection(TransportDelegate):
             for i in range(0, SEND_MAX_TRIES):
                 try:
                     if self.connection_status is not ConnectionStatus.CONNECTED:
+                        self.discard_request(cmd_id, cmd_response)
                         cmd_response.cancel()
                         return cmd_response
 
@@ -996,6 +1011,8 @@ class Connection(TransportDelegate):
                 except CancelledError:
                     # Propagate task cancellation instead of retrying: retrying
                     # here would un-cancel the caller (e.g. entry unload).
+                    # The caller never gets the future, so it cannot discard it.
+                    self.discard_request(cmd_id, cmd_response)
                     cmd_response.cancel()
                     raise
                 except Exception as e:
@@ -1003,6 +1020,8 @@ class Connection(TransportDelegate):
                     await asyncio.sleep(1)
 
         if sent != len(chunks) and self.connection_status == ConnectionStatus.CONNECTED:
+            self.discard_request(cmd_id, cmd_response)
+            cmd_response.cancel()
             raise ConnectionException("Command chunks could not be sent")
 
         return cmd_response
