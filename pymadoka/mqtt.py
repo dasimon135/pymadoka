@@ -10,7 +10,7 @@ try:
     from paho.mqtt import MQTTException
 except ImportError as import_error:  # optional [mqtt] extra not installed
     raise SystemExit(
-        "The pymadoka-mqtt bridge needs the [mqtt] extra: pip install 'pymadoka[mqtt]'"
+        "The pymadoka-mqtt bridge needs the [mqtt] extra: pip install 'pymadoka-ng[mqtt]'"
     ) from import_error
 from typing import Any, Dict, List
 from dataclasses import dataclass, field
